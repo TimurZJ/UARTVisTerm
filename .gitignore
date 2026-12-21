@@ -1,0 +1,13 @@
+# Native fast serial build artifacts
+build/
+
+# Python bytecode / caches
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Runtime logs
+logs/

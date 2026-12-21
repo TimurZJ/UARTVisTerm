@@ -1,0 +1,38 @@
+{
+  "rx_format": "hex",
+  "packet_split": "8",
+  "tx_format": "ascii",
+  "tx_split": "8",
+  "lsb_first": true,
+  "framing_mode": "idle",
+  "merge_threshold_ms": 100,
+  "header_bytes": 0,
+  "length_bits": "8",
+  "max_frame_bytes": 4096,
+  "length_little_endian": true,
+  "validate_crc": true,
+  "crc_covers_length": true,
+  "newline_timeout_ms": 100,
+  "log_to_file": false,
+  "log_mode": "rxtx",
+  "save_pure_data": false,
+  "serial_backend": "standard",
+  "plugin": "",
+  "language": "ru",
+  "cyclic_interval_ms": "1000",
+  "cyclic_depth": "1",
+  "window_geometry": "1300x905+432+140",
+  "sashes": {
+    "body": [
+      715
+    ],
+    "content": [
+      930
+    ],
+    "vertical": [
+      379,
+      543
+    ],
+    "tx": []
+  }
+}
