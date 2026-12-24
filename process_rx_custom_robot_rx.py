@@ -1,20 +1,25 @@
-# process_rx_custom_robot_servo.py
-# RX plugin for the ROBOT_SERVO_PWM_UART_I2C_MUX_E firmware:
+# process_rx_custom_robot_rx.py
+# RX plugin for the ROBOT_SERVO_PWM_UART_I2C_MUX_I firmware:
 # fixed 26-byte CRC8-protected binary packets (UART 9600 8N1).
 #
+# This plugin decodes the controller TX side (MCU -> host): DATA telemetry,
+# ACK responses to host commands and BAD (rejected-frame) responses.
+#
 # Source of truth (MCU side):
-#   include/binary_rx_tx.h        — packet layout, command IDs, control byte
-#   src/main_cycle_data_dispatcher.c — DATA telemetry packet (1 s tick)
-#   src/bin_tx_cmdexec.c          — ACK / BAD response packets
-#   src/bin_rx_interpreter.c      — RX length + CRC8 gates
-#   src/main_cycle.c              — 1 s telemetry trigger
-#   src/adc_io.c                  — ADC channel scan (raw 12-bit codes)
-#   src/i2c_main_cycle.c          — MT6701 encoder reads (raw 14-bit angle)
+#   include/binary_rx_tx.h           — packet layout, command IDs, control byte
+#   include/board_constants.h        — sizes, PWM_SPEED_MAX, TX period
+#   src/main_cycle_data_dispatcher.c — DATA telemetry packet
+#   src/bin_tx_cmdexec.c             — ACK / BAD response packets
+#   src/bin_rx_interpreter.c         — RX length + CRC8 gates
+#   src/main_cycle.c                 — periodic telemetry trigger (200 ms)
+#   src/adc_io.c                     — ADC channel scan (raw 12-bit codes)
+#   src/i2c_main_cycle.c             — MT6701 encoder reads (raw 14-bit angle)
 #
 # Wire format — EVERY packet (DATA, ACK, BAD) is exactly 26 bytes:
 #   [0]      counter  — DATA: low byte of g_i2c_session_id (advanced on
 #                       every completed mux-channel read);
-#                       ACK/BAD: echo of the received command counter
+#                       ACK: echo of the received command counter;
+#                       BAD: byte 0 of the malformed frame
 #   [1]      length   — ACTUAL packet size, always 0x1A (26)
 #   [2]      control  — bit7 is_write (0=read, 1=write)
 #                       bit6 is_ack   (0=data/command, 1=response)
@@ -33,8 +38,9 @@
 #   [25]     CRC8     — poly 0x07, init 0x00, over bytes [0..24]
 #
 # Packet types:
-#   DATA — is_write=0, is_ack=0, cmd_id=TELEMETRY_TICK(0x01) (or STATUS
-#          when the packet was requested), payload = live telemetry.
+#   DATA — is_write=0, is_ack=0, cmd_id=TELEMETRY_TICK(0x01),
+#          payload = live telemetry snapshot (200 ms pacing, gated by a
+#          fresh I2C+ADC snapshot).
 #   ACK  — is_ack=1, is_write/cmd_id echoed, payload = FRESH telemetry
 #          snapshot, EXCEPT cmd_id=ECHO(0x04) which returns the host
 #          ref[]/val[] verbatim (not telemetry — not plotted).
@@ -42,8 +48,9 @@
 #          CounterA = echoed length of the malformed RX frame.
 #
 # Command IDs (bits 5:0 of the control byte):
-#   0x00 NONE | 0x01 TELEMETRY_TICK | 0x02 PWM_SET | 0x03 STATUS
-#   0x04 ECHO | 0x05 PWM_MID_SET | 0x06 PWM_SPEED_SET | 0x3F UNKNOWN
+#   0x00 NONE | 0x01 TELEMETRY_TICK | 0x02 PWM_SET (RESERVED/removed)
+#   0x03 STATUS | 0x04 ECHO | 0x05 PWM_MID_SET | 0x06 PWM_SPEED_SET
+#   0x07 PWM_ENABLE | 0x3F UNKNOWN
 #
 # Host conversion (raw values are plotted by default; see the
 # PLOT_ENCODER_DEGREES / PLOT_ADC_VOLTS switches below):
@@ -95,11 +102,12 @@ PACKET_LENGTH_BYTE = PACKET_SIZE  # 0x1A — ACTUAL size in EVERY packet
 
 PKT_CMD_NONE = 0x00
 PKT_CMD_TELEMETRY_TICK = 0x01
-PKT_CMD_PWM_SET = 0x02
+PKT_CMD_PWM_SET = 0x02            # RESERVED — immediate-snap mode removed
 PKT_CMD_STATUS = 0x03
 PKT_CMD_ECHO = 0x04
 PKT_CMD_PWM_MID_SET = 0x05
 PKT_CMD_PWM_SPEED_SET = 0x06
+PKT_CMD_PWM_ENABLE = 0x07
 PKT_CMD_UNKNOWN = 0x3F
 
 CMD_NAMES = {
@@ -110,14 +118,28 @@ CMD_NAMES = {
     PKT_CMD_ECHO: "ECHO",
     PKT_CMD_PWM_MID_SET: "PWM_MID_SET",
     PKT_CMD_PWM_SPEED_SET: "PWM_SPEED_SET",
+    PKT_CMD_PWM_ENABLE: "PWM_ENABLE",
     PKT_CMD_UNKNOWN: "UNKNOWN",
 }
 
+# Ramp limits (board_constants.h). A |speed| above this is clamped and the
+# reference flows straight to PWMChN with no ramping (DIRECT mode).
+PWM_SPEED_MAX = 50
+
 # Host-side meaning of the ref[] words for write commands (documentation —
 # the ACK carries a fresh telemetry snapshot, not these values):
-#   PWM_SET        ref[0..3] = PWM setpoints PWMCh0..3
+#   PWM_SET        REMOVED — no dispatcher case; the ramp (velocity) mode is
+#                  always active. A direct (no-ramp) write is requested via
+#                  PWM_SPEED_SET with |speed| > PWM_SPEED_MAX.
 #   PWM_MID_SET    ref[0..3] = signed int16 delta from the PWM middle point
-#   PWM_SPEED_SET  ref[0..3] = HIGH byte Accelerate, LOW byte Decelerate
+#                  (Avg) — the count reference for PWMCh0..3
+#   PWM_SPEED_SET  ref[0..3] = signed ramp speed, ch 0..3. |value| is the
+#                  ACTUAL speed (ticks per 50 Hz tick), used for BOTH a
+#                  positive and a negative reference; the direction comes
+#                  from the reference. |value| > PWM_SPEED_MAX (50) clamps
+#                  the speed and flows the reference to PWM directly.
+#   PWM_ENABLE     ref[0] = output-enable flag for ALL PWM channels:
+#                  0 = OFF (safe after reset), non-zero = ON
 
 # ---------------------------------------------------------------------------
 # Physical conversion

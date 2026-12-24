@@ -97,6 +97,38 @@ def reload_plugin(name):
     return func
 
 
+def load_tx_plugin(name):
+    """Return a plugin's OPTIONAL TX input parser, or None.
+
+    A plugin MAY define::
+
+        process_tx_input(text, tx_format="ascii", lsb_first=True,
+                         packet_split="8")
+
+    which converts the TX input text into the bytes to transmit.  It may
+    return either a ``bytes`` object, or a ``(bytes, display_text)`` tuple
+    whose second element overrides the TX-window display (so a plugin can
+    show the complete wire packet instead of the raw user input).
+
+    Plugins without this hook (and unknown/unloadable plugins) fall back to
+    the built-in parser, so this is safe to call for any selection.
+
+    Args:
+        name: Plugin name (e.g. "robot_rxtx")
+
+    Returns:
+        Callable or None.
+    """
+    module = sys.modules.get(PLUGIN_PREFIX + name)
+    if module is None:
+        try:
+            module = importlib.import_module(PLUGIN_PREFIX + name)
+        except Exception:
+            return None
+    func = getattr(module, "process_tx_input", None)
+    return func if callable(func) else None
+
+
 def _extract_processor(module, name):
     """Find the packet-processing function in a plugin module."""
     func = getattr(module, "process_rx_packet", None)

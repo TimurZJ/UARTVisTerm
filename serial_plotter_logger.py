@@ -15,6 +15,35 @@ from serial_plotter_i18n import tr
 DEBUG_RX_OUTPUT = 0  # Print raw RX data to terminal for debugging
 
 
+def _build_tx_bytes(parse_tx_input_func, format_tx_bytes_func, text,
+                    tx_format, tx_split, lsb_first):
+    """Convert TX input text into (tx_bytes, display_text).
+
+    Supports both legacy parsers that return a bare ``bytes`` object and
+    plugin TX hooks that return a ``(bytes, display_text)`` tuple. The
+    plugin-supplied display text overrides the generic byte formatting, so
+    a binary-protocol plugin can show the complete wire packet instead of
+    the raw user input.
+    """
+    parsed = parse_tx_input_func(
+        text,
+        tx_format=tx_format,
+        lsb_first=lsb_first,
+        packet_split=tx_split
+    )
+    if isinstance(parsed, tuple):
+        tx_bytes, display_text = parsed
+    else:
+        tx_bytes = parsed
+        display_text = format_tx_bytes_func(
+            tx_bytes,
+            hex_mode=(tx_format == "hex"),
+            packet_split=tx_split,
+            lsb_first=lsb_first
+        )
+    return tx_bytes, display_text
+
+
 # ====================================
 # 🔹 DataLogger: In-memory + file log
 # ====================================
@@ -385,29 +414,23 @@ class LogHandler:
             tx_split = tx_split_var.get() if tx_split_var else "8"
             lsb_first = lsb_first_var.get() if lsb_first_var else True
             
-            tx_bytes = parse_tx_input_func(
-                text,
-                tx_format=tx_format,
-                lsb_first=lsb_first,
-                packet_split=tx_split
+            tx_bytes, display_text = _build_tx_bytes(
+                parse_tx_input_func, format_tx_bytes_func, text,
+                tx_format, tx_split, lsb_first
             )
 
-            send_queue.put(tx_bytes)
-
-            display_text = format_tx_bytes_func(
-                tx_bytes,
-                hex_mode=(tx_format == "hex"),
-                packet_split=tx_split,
-                lsb_first=lsb_first
-            )
+            # A plugin may reject the input (empty bytes) — never send empty.
+            if tx_bytes:
+                send_queue.put(tx_bytes)
 
             tx_input.delete(1.0, tk.END)
             tx_history.append(text)
             new_history_index = len(tx_history)
             save_tx_history_func(tx_history)
 
-            self.display_tx_direct(display_text)
-            self.log_tx_direct(display_text)
+            if display_text:
+                self.display_tx_direct(display_text)
+                self.log_tx_direct(display_text)
 
             return tx_history, new_history_index
         return tx_history, tx_history_index
@@ -431,21 +454,15 @@ class LogHandler:
         tx_split = tx_split_var.get() if tx_split_var else "8"
         lsb_first = lsb_first_var.get() if lsb_first_var else True
 
-        tx_bytes = parse_tx_input_func(
-            text,
-            tx_format=tx_format,
-            lsb_first=lsb_first,
-            packet_split=tx_split
+        tx_bytes, display_text = _build_tx_bytes(
+            parse_tx_input_func, format_tx_bytes_func, text,
+            tx_format, tx_split, lsb_first
         )
 
-        send_queue.put(tx_bytes)
+        # A plugin may reject the input (empty bytes) — never send empty.
+        if tx_bytes:
+            send_queue.put(tx_bytes)
 
-        display_text = format_tx_bytes_func(
-            tx_bytes,
-            hex_mode=(tx_format == "hex"),
-            packet_split=tx_split,
-            lsb_first=lsb_first
-        )
-
-        self.display_tx_direct(display_text)
-        self.log_tx_direct(display_text)
+        if display_text:
+            self.display_tx_direct(display_text)
+            self.log_tx_direct(display_text)

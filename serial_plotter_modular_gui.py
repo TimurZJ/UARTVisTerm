@@ -38,7 +38,7 @@ from serial_plotter_framing import (
     FramingConfig, DEFAULT_NEWLINE_TIMEOUT_MS, DEFAULT_MAX_FRAME_BYTES,
 )
 from serial_plotter_plugins import (
-    discover_plugins, load_plugin, reload_plugin, PLUGIN_PREFIX,
+    discover_plugins, load_plugin, reload_plugin, load_tx_plugin, PLUGIN_PREFIX,
 )
 from serial_plotter_status import drain_status, MAX_GUI_LINES, post_status
 from serial_plotter_i18n import translator, tr
@@ -1827,6 +1827,25 @@ class SerialPlotter:
                 return None
         return None
 
+    def get_tx_parser(self):
+        """Return the TX input parser for the active plugin (or the default).
+
+        A plugin may define ``process_tx_input(text, tx_format, lsb_first,
+        packet_split)`` to convert the TX input into a protocol-specific
+        packet (returning bytes, or a ``(bytes, display_text)`` tuple). When
+        the active plugin has no such hook — or none is selected — the
+        built-in ``parse_tx_input`` is used.
+        """
+        name = self.selected_plugin.get()
+        if name and name != self.NO_PLUGIN_LABEL and name in self.plugins:
+            try:
+                func = load_tx_plugin(name)
+                if func is not None:
+                    return func
+            except Exception as e:
+                print(f"[PLUGINS] TX parser '{name}' failed ({e}); using default")
+        return parse_tx_input
+
     def select_port(self, port):
         """Select a port (delegates to app)."""
         from serial_plotter_modular_app import select_port as _s
@@ -1966,7 +1985,7 @@ class SerialPlotter:
         """Send TX (delegates to LogHandler)."""
         self.tx_history, self.tx_history_index = self.log_handler.send_and_log_tx(
             self.tx_input, self.send_queue, self.tx_history, self.tx_history_index,
-            save_tx_history, parse_tx_input, format_tx_bytes,
+            save_tx_history, self.get_tx_parser(), format_tx_bytes,
             tx_format_var=self.tx_format,
             tx_split_var=self.tx_split,
             lsb_first_var=self.lsb_first
@@ -2001,7 +2020,7 @@ class SerialPlotter:
         """Send one TX string through the same pipeline as the Send button."""
         self.log_handler.send_cyclic_tx(
             text, self.send_queue,
-            parse_tx_input, format_tx_bytes,
+            self.get_tx_parser(), format_tx_bytes,
             tx_format_var=self.tx_format,
             tx_split_var=self.tx_split,
             lsb_first_var=self.lsb_first
