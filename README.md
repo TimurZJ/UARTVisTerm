@@ -2,6 +2,8 @@
 
 > 🌐 Русская версия: [README.ru.md](README.ru.md)
 
+![Modular Serial Plotter — example window](screenshot.png)
+
 A modular, thread-safe serial-port terminal and real-time plotter built with
 **Tkinter** and **Matplotlib**. It connects to a serial device, displays RX/TX
 traffic in ASCII or HEX, frames packets with one of three framing engines, plots
